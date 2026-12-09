@@ -5,6 +5,14 @@ A pocket TOTP/HOTP token generator built on the **Waveshare ESP32-S3-Touch-LCD-1
 the touchscreen and the current one-time code is typed straight into whatever
 computer the board is plugged into, as if from a USB keyboard.
 
+<table>
+  <tr>
+    <td><img src="images/otps.jpeg" alt="OTP screen"></td>
+    <td><img src="images/clock.jpeg" alt="Clock screen"></td>
+  </tr>
+</table>
+
+
 ## Features
 
 - Store any number of OTP seeds, each with its own digit count (6 or 8...) and
