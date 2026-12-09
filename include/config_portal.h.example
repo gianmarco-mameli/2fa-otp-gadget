@@ -1,0 +1,12 @@
+#pragma once
+
+// Hold the BOOT button while powering on to open the configuration portal.
+#define BOOT_BUTTON_PIN 0
+
+// Configuration access point settings. Use a WPA2 password with at least
+// eight characters; change these before deploying the device.
+#define CONFIG_AP_SSID "GADGET"
+#define CONFIG_AP_PASSWORD "change-me-now"
+#define CONFIG_AP_IP "192.168.4.1"
+#define CONFIG_AP_GATEWAY "192.168.4.1"
+#define CONFIG_AP_SUBNET "255.255.255.0"
