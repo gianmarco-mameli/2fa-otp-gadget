@@ -2,11 +2,11 @@
 #include "config.h"
 #include "settings.h"
 #include "totp.h"
+#include "battery.h"
+#include "ble_keyboard.h"
 #include <math.h>
 
 static const uint16_t COLOR_BG = COLOR_BG_HEX;
-static const uint16_t COLOR_BUTTON = COLOR_BUTTON_HEX;
-static const uint16_t COLOR_BUTTON_HIGHLIGHT = COLOR_BUTTON_HIGHLIGHT_HEX;
 static const uint16_t COLOR_BUTTON_TEXT = COLOR_BUTTON_TEXT_HEX;
 static const uint16_t COLOR_TIMER_OK = COLOR_TIMER_OK_HEX;
 static const uint16_t COLOR_TIMER_MID = COLOR_TIMER_MID_HEX;
@@ -16,6 +16,8 @@ static const uint16_t COLOR_STATUS_OK = COLOR_STATUS_OK_HEX;
 static const uint16_t COLOR_STATUS_BAD = COLOR_STATUS_BAD_HEX;
 static const uint16_t COLOR_STATUS_NEUTRAL = COLOR_STATUS_NEUTRAL_HEX;
 static const uint16_t COLOR_HINT_TEXT = COLOR_HINT_TEXT_HEX;
+static constexpr int16_t STATUS_BAR_HEIGHT = 24;
+static constexpr int16_t FOOTER_HEIGHT = ENABLE_BLUETOOTH ? 40 : 24;
 
 // Green for most of the period, yellow as it gets close to expiring, red
 // right before it refreshes.
@@ -46,6 +48,13 @@ static void gridSizeFor(uint8_t n, int16_t areaW, int16_t areaH, int16_t &cols,
         {4, 2},  // 8
     };
     if (n >= 1 && n <= 8) {
+#if BOARD_EPAPER
+        if (n >= 3) {
+            cols = 2;
+            rows = (n + 1) / 2;
+            return;
+        }
+#endif
         cols = table[n][0];
         rows = table[n][1];
         return;
@@ -82,6 +91,8 @@ void OtpUi::begin(Arduino_GFX *gfxIn, TouchDriver *touchIn,
         pageCount = 1;
     }
     layoutPage();
+    drawStatusBar(wifiConnectedCached, wifiFailedCached, timeSyncedCached,
+                  timeFailedCached);
     drawButtons();
     lastActivityMs = millis();
 }
@@ -92,9 +103,19 @@ bool OtpUi::consumeLockRequest() {
     return requested;
 }
 
+void OtpUi::showList() {
+    state = STATE_LIST;
+    wasPressed = true;
+    pressedIndex = -1;
+    longPressFired = false;
+    lastActivityMs = millis();
+    redraw();
+}
+
 void OtpUi::redraw() {
     if (state == STATE_SCREENSAVER) {
-        lastUiRefreshMs = 0;  // the screensaver repaints fully on its next tick
+        screensaver.draw(gfx, timeSyncedCached);
+        lastUiRefreshMs = millis();
         return;
     }
     if (state == STATE_FULLSCREEN) {
@@ -118,8 +139,8 @@ void OtpUi::layoutPage() {
     }
 
     const int16_t marginX = 8;
-    const int16_t marginTop = 26;    // leave room for status bar
-    const int16_t marginBottom = 18; // leave room for page indicator
+    const int16_t marginTop = STATUS_BAR_HEIGHT + 4;
+    const int16_t marginBottom = FOOTER_HEIGHT + 4;
     const int16_t gap = 6;
 
     int16_t areaW = gfx->width() - marginX * 2;
@@ -131,7 +152,7 @@ void OtpUi::layoutPage() {
     int16_t btnW = (areaW - gap * (cols - 1)) / cols;
     int16_t btnH = (areaH - gap * (rows - 1)) / rows;
     // Bigger buttons (fewer items per page) get bigger, easier-to-read text.
-    uint8_t textSize = btnH >= 100 ? 3 : 2;
+    uint8_t textSize = btnH >= 100 && !BOARD_EPAPER ? 3 : 2;
 
     for (size_t i = start; i < end; ++i) {
         size_t idx = i - start;
@@ -151,8 +172,10 @@ void OtpUi::layoutPage() {
 
 void OtpUi::drawStatusBar(bool wifiConnected, bool wifiFailed, bool timeSynced,
                           bool timeFailed) {
-    gfx->fillRect(0, 0, gfx->width(), 20, COLOR_BG);
-    gfx->setTextSize(1);
+    gfx->fillRect(0, 0, gfx->width(), STATUS_BAR_HEIGHT, COLOR_BG);
+    gfx->fillRect(0, gfx->height() - FOOTER_HEIGHT, gfx->width(),
+                  FOOTER_HEIGHT, COLOR_BG);
+    gfx->setTextSize(2);
 
     char clockBuf[9] = "--:--:--";
     if (timeSynced) {
@@ -162,16 +185,21 @@ void OtpUi::drawStatusBar(bool wifiConnected, bool wifiFailed, bool timeSynced,
         snprintf(clockBuf, sizeof(clockBuf), "%02d:%02d:%02d", tmNow.tm_hour,
                  tmNow.tm_min, tmNow.tm_sec);
     }
+    if (BOARD_EPAPER) clockBuf[5] = '\0';
 
     // Wi-Fi is only connected briefly to sync time, then turned off on
     // purpose - that's not a failure, so it gets a neutral color. Red is
     // reserved for an actual failed connect/sync attempt.
-    const char *wifiText = wifiConnected ? "WiFi" : (wifiFailed ? "WiFi" : "WiFi off");
+    const char *wifiText = wifiConnected ? "W+" : (wifiFailed ? "W!" : "W-");
     uint16_t wifiColor = wifiFailed ? COLOR_STATUS_BAD
                          : wifiConnected ? COLOR_STATUS_OK
                                          : COLOR_STATUS_NEUTRAL;
     uint16_t clockColor = timeFailed ? COLOR_STATUS_BAD
+#if BOARD_EPAPER
+                          : timeSynced ? COLOR_STATUS_OK
+#else
                           : timeSynced ? COLOR_BUTTON_TEXT
+#endif
                                        : COLOR_STATUS_NEUTRAL;
 
     int16_t x1, y1;
@@ -179,23 +207,56 @@ void OtpUi::drawStatusBar(bool wifiConnected, bool wifiFailed, bool timeSynced,
     gfx->getTextBounds(wifiText, 0, 0, &x1, &y1, &wifiW, &wifiH);
     gfx->getTextBounds(clockBuf, 0, 0, &x1, &y1, &clockW, &clockH);
 
-    const int16_t gap = 10;
-    int16_t startX = (gfx->width() - (wifiW + gap + clockW)) / 2;
+    const int16_t gap = 8;
+    int16_t startX = gfx->width() - wifiW - gap - clockW - 4;
 
     gfx->setTextColor(wifiColor);
-    gfx->setCursor(startX, 6);
+    gfx->setCursor(startX, 4);
     gfx->print(wifiText);
 
     gfx->setTextColor(clockColor);
-    gfx->setCursor(startX + wifiW + gap, 6);
+    gfx->setCursor(startX + wifiW + gap, 4);
     gfx->print(clockBuf);
+
+#if ENABLE_BATTERY
+    int battery = batteryPercent();
+    gfx->setTextColor(BOARD_EPAPER ? COLOR_STATUS_OK : COLOR_BUTTON_TEXT);
+    gfx->setCursor(4, 4);
+    if (battery < 0) {
+        gfx->print("B:--");
+    } else {
+        gfx->printf("B:%d%%", battery);
+    }
+#endif
+
+#if ENABLE_BLUETOOTH
+    gfx->setTextColor(BOARD_EPAPER ? COLOR_STATUS_OK : COLOR_BUTTON_TEXT);
+    gfx->setCursor(4, gfx->height() - FOOTER_HEIGHT + 2);
+    bool bluetoothReady = bleKeyboardReady();
+    gfx->print(!bleKeyboardEnabled() ? "BT off"
+               : !bluetoothReady ? "BT-"
+               : bleKeyboardInputReady() ? "BT+" : "BT?");
+    if (bluetoothReady) {
+        String name = bleKeyboardPeerName();
+        if (name.length() == 0) name = "Unknown";
+        size_t maxCharacters = (gfx->width() - 8) / 12;
+        if (name.length() > maxCharacters) {
+            name = name.substring(0, maxCharacters - 1) + ".";
+        }
+        gfx->setCursor(4, gfx->height() - 18);
+        gfx->print(name);
+    }
+#endif
 
     if (pageCount > 1) {
         char buf[16];
         snprintf(buf, sizeof(buf), "%u/%u", (unsigned)(page + 1),
                  (unsigned)pageCount);
-        gfx->setTextColor(COLOR_BUTTON_TEXT);
-        gfx->setCursor(gfx->width() - 40, 6);
+        gfx->setTextColor(BOARD_EPAPER ? COLOR_STATUS_OK : COLOR_BUTTON_TEXT);
+        uint16_t pageW, pageH;
+        gfx->getTextBounds(buf, 0, 0, &x1, &y1, &pageW, &pageH);
+        gfx->setCursor(gfx->width() - pageW - 4,
+                       gfx->height() - FOOTER_HEIGHT + 2);
         gfx->print(buf);
     }
 }
@@ -204,14 +265,15 @@ void OtpUi::drawStatusBar(bool wifiConnected, bool wifiFailed, bool timeSynced,
 // chunk would exceed maxCharsPerLine characters (preferring to break at a
 // space if there's one nearby), so long button names don't overflow.
 static void printWrapped(Arduino_GFX *gfx, const char *name, int16_t x,
-                          int16_t y, uint8_t textSize) {
-    static const size_t maxCharsPerLine = 8;
+                          int16_t y, uint8_t textSize, uint8_t maxLines,
+                          size_t maxCharsPerLine) {
     String s(name);
     int16_t lineHeight = 8 * textSize + 3;  // default font glyph + spacing
 
     size_t pos = 0;
     int16_t cursorY = y;
-    while (pos < s.length()) {
+    uint8_t line = 0;
+    while (pos < s.length() && line < maxLines) {
         size_t remaining = s.length() - pos;
         size_t take = remaining;
         if (take > maxCharsPerLine) {
@@ -223,18 +285,25 @@ static void printWrapped(Arduino_GFX *gfx, const char *name, int16_t x,
         }
 
         gfx->setCursor(x, cursorY);
-        gfx->print(s.substring(pos, pos + take));
+        if (line + 1 == maxLines && pos + take < s.length() && take > 1) {
+            gfx->print(s.substring(pos, pos + take - 1));
+            gfx->print(".");
+        } else {
+            gfx->print(s.substring(pos, pos + take));
+        }
 
         pos += take;
         while (pos < s.length() && s[pos] == ' ') {
             ++pos;  // skip the space we broke on
         }
         cursorY += lineHeight;
+        ++line;
     }
 }
 
 void OtpUi::drawButtons() {
-    gfx->fillRect(0, 20, gfx->width(), gfx->height() - 20, COLOR_BG);
+    gfx->fillRect(0, STATUS_BAR_HEIGHT, gfx->width(),
+                  gfx->height() - STATUS_BAR_HEIGHT - FOOTER_HEIGHT, COLOR_BG);
 
     bool highlightActive = highlightedIndex >= 0 && millis() < highlightUntilMs;
     for (uint8_t i = 0; i < buttonCount; ++i) {
@@ -242,11 +311,15 @@ void OtpUi::drawButtons() {
         bool highlighted =
             highlightActive && (long)b.itemIndex == highlightedIndex;
         gfx->fillRoundRect(b.x, b.y, b.w, b.h, 6,
-                           highlighted ? COLOR_BUTTON_HIGHLIGHT : COLOR_BUTTON);
+                           highlighted ? 0x0000 : 0xffff);
+        gfx->drawRoundRect(b.x, b.y, b.w, b.h, 6, 0x0000);
 
         gfx->setTextSize(b.textSize);
-        gfx->setTextColor(COLOR_BUTTON_TEXT);
-        printWrapped(gfx, itemName(b.itemIndex), b.x + 4, b.y + 4, b.textSize);
+        gfx->setTextColor(highlighted ? 0xffff : 0x0000);
+        uint8_t maxLines = max(1, (b.h - 12) / (8 * b.textSize + 3));
+        size_t maxChars = max(1, (b.w - 8) / (6 * b.textSize));
+        printWrapped(gfx, itemName(b.itemIndex), b.x + 4, b.y + 4, b.textSize,
+                     maxLines, maxChars);
     }
     drawCountdowns();
 }
@@ -267,7 +340,14 @@ void OtpUi::drawCountdowns() {
         float fraction = (float)remaining / (float)entry.periodSeconds;
         int16_t barW = (int16_t)(fraction * (b.w - 4));
         uint16_t barColor = timerColorFor(remaining, entry.periodSeconds);
-        gfx->fillRect(b.x + 2, b.y + b.h - 6, b.w - 4, 4, COLOR_TIMER_TRACK);
+        uint16_t trackColor = COLOR_TIMER_TRACK;
+        if (BOARD_EPAPER) {
+            bool highlighted = (long)b.itemIndex == highlightedIndex &&
+                               millis() < highlightUntilMs;
+            barColor = highlighted ? 0xffff : 0x0000;
+            trackColor = highlighted ? 0x0000 : 0xffff;
+        }
+        gfx->fillRect(b.x + 2, b.y + b.h - 6, b.w - 4, 4, trackColor);
         gfx->fillRect(b.x + 2, b.y + b.h - 6, barW, 4, barColor);
     }
 }
@@ -290,11 +370,26 @@ void OtpUi::handleTap(size_t itemIndex) {
     } else {
         value = settings().staticPin(itemIndex - settings().otpCount()).value;
     }
-    keyboard->typeString(value);
-    if (settings().sendEnterAfterOtpEnabled()) {
-        keyboard->pressEnter();
+    if (!keyboard->typeString(value, settings().sendEnterAfterOtpEnabled())) {
+        Serial.println("[UI] Keyboard output unavailable");
+        gfx->fillRect(0, 0, gfx->width(), 20, COLOR_BG);
+        gfx->setTextSize(1);
+        gfx->setTextColor(COLOR_STATUS_BAD);
+        gfx->setCursor(2, 6);
+        gfx->print(bleKeyboardReady() && !bleKeyboardInputReady()
+                       ? "BT keyboard not ready"
+                       : "Keyboard unavailable");
+        keyboardErrorVisible = true;
+        keyboardErrorMs = millis();
+        return;
     }
 
+    if (keyboardErrorVisible) {
+        keyboardErrorVisible = false;
+        drawStatusBar(wifiConnectedCached, wifiFailedCached, timeSyncedCached,
+                      timeFailedCached);
+        lastStatusBarMs = millis();
+    }
     highlightedIndex = (long)itemIndex;
     highlightUntilMs = millis() + OTP_FEEDBACK_MS;
     drawButtons();
@@ -361,7 +456,7 @@ void OtpUi::drawFullscreen(bool force) {
     uint16_t tw, th;
 
     gfx->setTextSize(2);
-    gfx->setTextColor(COLOR_BUTTON_TEXT);
+    gfx->setTextColor(BOARD_EPAPER ? COLOR_STATUS_OK : COLOR_BUTTON_TEXT);
     gfx->getTextBounds(name, 0, 0, &x1, &y1, &tw, &th);
     gfx->setCursor((gfx->width() - tw) / 2, 20);
     gfx->print(name);
@@ -386,8 +481,9 @@ void OtpUi::drawFullscreen(bool force) {
 
 void OtpUi::enterScreensaver() {
     state = STATE_SCREENSAVER;
-    lastUiRefreshMs = 0;  // force an immediate draw
     screensaver.reset(gfx);
+    screensaver.draw(gfx, timeSyncedCached);
+    lastUiRefreshMs = millis();
 }
 
 void OtpUi::exitScreensaver() {
@@ -437,7 +533,8 @@ void OtpUi::loop(bool wifiConnected, bool wifiFailed, bool timeSynced,
                 exitScreensaver();
             } else if (state == STATE_FULLSCREEN) {
                 exitFullscreen();
-            } else if (pageCount > 1 && ty > gfx->height() - 16) {
+            } else if (pageCount > 1 && ty >= gfx->height() - FOOTER_HEIGHT &&
+                       ty < gfx->height() - FOOTER_HEIGHT + 20) {
                 if (tx < gfx->width() / 2) {
                     page = (page + pageCount - 1) % pageCount;
                 } else {
@@ -474,6 +571,7 @@ void OtpUi::loop(bool wifiConnected, bool wifiFailed, bool timeSynced,
         wasPressed = pressed;
     }
 
+    now = millis();
     if (state != STATE_SCREENSAVER &&
         now - lastActivityMs >= SCREEN_SAVER_TIMEOUT_MS) {
         enterScreensaver();
@@ -481,7 +579,7 @@ void OtpUi::loop(bool wifiConnected, bool wifiFailed, bool timeSynced,
 
     switch (state) {
         case STATE_SCREENSAVER:
-            if (now - lastUiRefreshMs >= 1000) {
+            if (now - lastUiRefreshMs >= SCREENSAVER_UPDATE_INTERVAL_MS) {
                 lastUiRefreshMs = now;
                 screensaver.draw(gfx, timeSynced);
             }
@@ -501,11 +599,17 @@ void OtpUi::loop(bool wifiConnected, bool wifiFailed, bool timeSynced,
                 highlightedIndex = -1;
                 drawButtons();
             }
-            if (now - lastStatusBarMs >= 1000) {
+            if (keyboardErrorVisible && now - keyboardErrorMs >= 3000UL) {
+                keyboardErrorVisible = false;
+                lastStatusBarMs = now;
+                drawStatusBar(wifiConnected, wifiFailed, timeSynced, timeFailed);
+            } else if (!keyboardErrorVisible &&
+                       now - lastStatusBarMs >= (BOARD_EPAPER ? 10000UL : 1000UL)) {
                 lastStatusBarMs = now;
                 drawStatusBar(wifiConnected, wifiFailed, timeSynced, timeFailed);
             }
-            if (now - lastUiRefreshMs >= UI_REFRESH_INTERVAL_MS) {
+            if (now - lastUiRefreshMs >=
+                (BOARD_EPAPER ? 10000UL : UI_REFRESH_INTERVAL_MS)) {
                 lastUiRefreshMs = now;
                 drawCountdowns();
             }

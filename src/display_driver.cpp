@@ -3,6 +3,72 @@
 #include "debug_log.h"
 #include "settings.h"
 
+#if BOARD_EPAPER
+#include <SPI.h>
+#include <GxEPD2_BW.h>
+#include <canvas/Arduino_Canvas_Mono.h>
+
+static Arduino_Canvas_Mono canvas(LCD_WIDTH, LCD_HEIGHT, nullptr);
+static GxEPD2_BW<GxEPD2_154_GDEY0154D67, GxEPD2_154_GDEY0154D67::HEIGHT> panel(
+    GxEPD2_154_GDEY0154D67(11, 10, 9, 8));
+static uint8_t lastFrame[LCD_WIDTH * LCD_HEIGHT / 8];
+static bool presented = false;
+static unsigned long lastPresentMs = 0;
+static unsigned partialUpdates = 0;
+
+Arduino_GFX *displayInit() {
+    pinMode(6, OUTPUT);
+    digitalWrite(6, LOW);
+    SPI.begin(12, -1, 13, 11);
+    panel.init(0, true, 2, false);
+    if (!canvas.begin()) {
+        Serial.println("[Display] Unable to allocate e-paper framebuffer");
+        return nullptr;
+    }
+    canvas.setRotation(settings().rotation());
+    canvas.fillScreen(COLOR_BG_HEX);
+    return &canvas;
+}
+
+void displayPresent(bool force) {
+    uint8_t *frame = canvas.getFramebuffer();
+    if (!frame || (presented && memcmp(frame, lastFrame, sizeof(lastFrame)) == 0)) {
+        return;
+    }
+    if (!force && presented && millis() - lastPresentMs < 350) {
+        return;
+    }
+    bool full = force || !presented || partialUpdates >= 20;
+    if (full) {
+        panel.setFullWindow();
+    } else {
+        panel.setPartialWindow(0, 0, LCD_WIDTH, LCD_HEIGHT);
+    }
+    panel.firstPage();
+    do {
+        panel.fillScreen(GxEPD_WHITE);
+        panel.drawInvertedBitmap(0, 0, frame, LCD_WIDTH, LCD_HEIGHT, GxEPD_BLACK);
+    } while (panel.nextPage());
+    // Future updates use the panel's partial waveform, periodically returning
+    // to a full refresh to limit ghosting.
+    if (full) {
+        partialUpdates = 0;
+    } else {
+        ++partialUpdates;
+    }
+    memcpy(lastFrame, frame, sizeof(lastFrame));
+    presented = true;
+    lastPresentMs = millis();
+}
+
+void displayPrepareShutdown() {
+    canvas.fillScreen(0xffff);
+    presented = false;
+    displayPresent(true);
+    panel.hibernate();
+    digitalWrite(6, HIGH);
+}
+#else
 static void configureWavesharePanel(Arduino_DataBus *bus) {
     static const uint8_t operations[] = {
         BEGIN_WRITE,
@@ -98,3 +164,7 @@ Arduino_GFX *displayInit() {
 
     return gfx;
 }
+
+void displayPresent(bool) {}
+void displayPrepareShutdown() {}
+#endif

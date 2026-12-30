@@ -5,11 +5,8 @@
 static const uint16_t COLOR_BG = COLOR_BG_HEX;
 static const uint16_t COLOR_TEXT = COLOR_SCREENSAVER_TEXT_HEX;
 
-void Screensaver::reset(Arduino_GFX *gfx) {
-    x = gfx->width() / 2;
-    y = gfx->height() / 2;
-    vx = (random(0, 2) == 0 ? -1 : 1) * random(8, 17);
-    vy = (random(0, 2) == 0 ? -1 : 1) * random(8, 17);
+void Screensaver::reset(Arduino_GFX *) {
+    positionValid = false;
 }
 
 void Screensaver::draw(Arduino_GFX *gfx, bool timeSynced) {
@@ -26,23 +23,23 @@ void Screensaver::draw(Arduino_GFX *gfx, bool timeSynced) {
     uint16_t tw, th;
     gfx->getTextBounds(buf, 0, 0, &x1, &y1, &tw, &th);
 
-    // Move and bounce off the screen edges, DVD-logo style.
-    x += vx;
-    y += vy;
-    if (x <= 0) {
-        x = 0;
-        vx = -vx;
-    } else if (x + (int16_t)tw >= gfx->width()) {
-        x = gfx->width() - tw;
-        vx = -vx;
+    int16_t maxX = max(0, gfx->width() - (int16_t)tw);
+    int16_t maxY = max(0, gfx->height() - (int16_t)th);
+    unsigned long now = millis();
+    if (!positionValid || now - lastPositionMs >= SCREENSAVER_UPDATE_INTERVAL_MS) {
+        int16_t nextX = random(0, maxX + 1);
+        int16_t nextY = random(0, maxY + 1);
+        if (positionValid && nextX == x && nextY == y) {
+            if (maxX > 0) nextX = (nextX + 1) % (maxX + 1);
+            else if (maxY > 0) nextY = (nextY + 1) % (maxY + 1);
+        }
+        x = nextX;
+        y = nextY;
+        lastPositionMs = now;
+        positionValid = true;
     }
-    if (y <= 0) {
-        y = 0;
-        vy = -vy;
-    } else if (y + (int16_t)th >= gfx->height()) {
-        y = gfx->height() - th;
-        vy = -vy;
-    }
+    x = min(x, maxX);
+    y = min(y, maxY);
 
     gfx->fillScreen(COLOR_BG);
     gfx->setTextColor(COLOR_TEXT);

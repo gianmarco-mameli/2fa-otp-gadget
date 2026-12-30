@@ -11,7 +11,9 @@ class LockScreen {
     // Blocks until the correct passcode is entered on the touchscreen.
     // Returns immediately if no passcode is configured. timeSynced controls
     // whether the idle screensaver shows the current time or --:--.
-    void requireUnlock(Arduino_GFX *gfx, TouchDriver *touch, bool timeSynced = false);
+    // startWithScreensaver hides the keypad until the first wake touch.
+    void requireUnlock(Arduino_GFX *gfx, TouchDriver *touch, bool timeSynced = false,
+                       bool startWithScreensaver = false);
 
    private:
     struct Key {

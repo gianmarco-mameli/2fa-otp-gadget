@@ -3,13 +3,14 @@
 #include "config.h"
 #include "settings.h"
 
-static bool tryNetwork(const StoredWifiCredential &network) {
+static bool tryNetwork(const StoredWifiCredential &network, void (*poll)()) {
     Serial.printf("[WiFi] Trying %s...\n", network.ssid);
     // Hidden SSIDs work because begin() probes for the SSID directly.
     WiFi.begin(network.ssid, network.password[0] ? network.password : nullptr);
 
     unsigned long start = millis();
     while (millis() - start < WIFI_CONNECT_TIMEOUT_MS) {
+        if (poll) poll();
         wl_status_t status = WiFi.status();
         if (status == WL_CONNECTED) {
             return true;
@@ -24,9 +25,10 @@ static bool tryNetwork(const StoredWifiCredential &network) {
     return false;
 }
 
-static bool canResolveNtpServers() {
+static bool canResolveNtpServers(void (*poll)()) {
     bool anyConfigured = false;
     for (size_t i = 0; i < MAX_NTP_SERVERS; ++i) {
+        if (poll) poll();
         const char *host = settings().ntpServer(i);
         if (!host[0]) {
             continue;
@@ -42,7 +44,7 @@ static bool canResolveNtpServers() {
     return !anyConfigured;
 }
 
-bool WifiManager::connectNow(NoInternetPrompt prompt) {
+bool WifiManager::connectNow(NoInternetPrompt prompt, void (*poll)()) {
     WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
     // Default rejects anything below WPA2; accept WPA/WPA2-mixed routers too.
@@ -53,8 +55,8 @@ bool WifiManager::connectNow(NoInternetPrompt prompt) {
     size_t count = settings().wifiCount();
     for (size_t i = 0; i < count; ++i) {
         const StoredWifiCredential &network = settings().wifi(i);
-        while (tryNetwork(network)) {
-            if (canResolveNtpServers()) {
+        while (tryNetwork(network, poll)) {
+            if (canResolveNtpServers(poll)) {
                 failed = false;
                 Serial.printf("[WiFi] Connected to %s (%s)\n", WiFi.SSID().c_str(),
                               WiFi.localIP().toString().c_str());

@@ -7,9 +7,8 @@ class HidKeyboard {
    public:
     void begin();
     // Types each character of `text` as a keystroke, as if on a keyboard.
-    void typeString(const String &text);
-    // Sends a standalone Enter/Return keystroke.
-    void pressEnter();
+    // Selects one transport for the entire message; never switches mid-code.
+    bool typeString(const String &text, bool sendEnter);
 
    private:
     bool started = false;

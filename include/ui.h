@@ -8,8 +8,9 @@
 #include "screensaver.h"
 
 // Draws a paginated grid of persisted TOTP and static PIN entries, and handles
-// touch taps: tapping a name types the current OTP code (or fixed PIN) via USB
-// HID. Long-pressing an entry shows its preview full-screen.
+// touch taps: tapping a name types the current OTP code (or fixed PIN) via
+// the selected USB/Bluetooth keyboard transport. Long-pressing an entry
+// shows its preview full-screen.
 class OtpUi {
    public:
     void begin(Arduino_GFX *gfx, TouchDriver *touch, HidKeyboard *keyboard);
@@ -28,6 +29,8 @@ class OtpUi {
 
     // Repaints the current view after something else drew over the screen.
     void redraw();
+    // Close overlays without treating the closing touch as an OTP tap.
+    void showList();
 
    private:
     struct Button {
@@ -52,6 +55,8 @@ class OtpUi {
     unsigned long lastTouchPollMs = 0;
     unsigned long lastUiRefreshMs = 0;
     unsigned long lastStatusBarMs = 0;
+    unsigned long keyboardErrorMs = 0;
+    bool keyboardErrorVisible = false;
     unsigned long lastActivityMs = 0;
     bool wasPressed = false;
 

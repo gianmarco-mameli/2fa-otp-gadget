@@ -13,7 +13,8 @@ class WifiManager {
     // Tries each saved network in order, up to WIFI_CONNECT_TIMEOUT_MS each,
     // and only accepts one that can resolve the NTP servers. Without a prompt,
     // a network with no internet is skipped. Returns true on success.
-    bool connectNow(NoInternetPrompt prompt = nullptr);
+    // poll services hardware controls during connection waits.
+    bool connectNow(NoInternetPrompt prompt = nullptr, void (*poll)() = nullptr);
     // Disconnects and turns the Wi-Fi radio off entirely.
     void disconnect();
     bool isConnected() const;

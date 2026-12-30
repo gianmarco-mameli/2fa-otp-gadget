@@ -1,9 +1,8 @@
 # 2FA OTP Gadget
 
-A pocket TOTP/HOTP token generator built on the **Waveshare ESP32-S3-Touch-LCD-1.47**
-(172x320 touchscreen, ST7789 + AXS15231 touch, native USB). Tap a service name on
-the touchscreen and the current one-time code is typed straight into whatever
-computer the board is plugged into, as if from a USB keyboard.
+A pocket TOTP/HOTP token generator for the **Waveshare ESP32-S3-Touch-LCD-1.47**
+and **ESP32-S3-Touch-ePaper-1.54 V2**. Tap a service to type its code through
+USB or, optionally, a paired Bluetooth LE keyboard connection.
 
 <table>
   <tr>
@@ -23,9 +22,11 @@ computer the board is plugged into, as if from a USB keyboard.
   etc.) that just get typed as-is, with no time-based generation.
 - Seeds and Wi-Fi passwords live in `include/secrets.h`, which is **git-ignored**.
   Only `include/secrets.h.example` (a template with no real data) is committed.
-- Connects to Wi-Fi only long enough to sync the clock over NTP (at boot and
-  once per hour), then disconnects and turns the radio off - the device
-  doesn't need to stay on the network to generate or type OTPs. The status
+- Connects to Wi-Fi only long enough to sync the clock over NTP, then
+  disconnects and turns the radio off. The LCD syncs at boot and hourly.
+  The e-paper V2 restores its battery-backed RTC when valid and skips Wi-Fi;
+  otherwise it syncs over NTP and saves UTC to the RTC. Failed syncs are
+  retried hourly. The status
   bar shows Wi-Fi/clock in gray while intentionally idle, and in red only if
   a connect or sync attempt actually fails.
 - Touch UI: paginated grid of buttons (one per OTP), each with a live
@@ -36,6 +37,10 @@ computer the board is plugged into, as if from a USB keyboard.
 
 - Board: Waveshare ESP32-S3-Touch-LCD-1.47 (ESP32-S3, 172x320 ST7789 SPI
   display, AXS15231 capacitive touch, native USB-OTG, 16MB flash / 8MB PSRAM).
+- Alternatively, Waveshare ESP32-S3-Touch-ePaper-1.54 **V2** (200x200
+  black-and-white display, FT6336 touch, 8MB flash / 8MB PSRAM).
+  See the [Waveshare documentation](https://docs.waveshare.com/ESP32-S3-ePaper-1.54).
+  This environment has not yet been validated on physical hardware.
 - Schematic (verify pin numbers in `include/config.h` against this before
   relying on the device):
   https://files.waveshare.com/wiki/ESP32-S3-Touch-LCD-1.47/ESP32-S3-Touch-LCD-1.47-Schematic.pdf
@@ -129,17 +134,133 @@ the ROM will enter download mode before this firmware can start.
 
 ### 4. Build and flash
 
+Choose the environment for your board:
+
 ```sh
-pio run                 # build
-pio run -t upload       # flash over USB
-pio device monitor      # serial log (over USB-CDC)
+pio run -e esp32-s3-touch-lcd-1_47
+pio run -e esp32-s3-touch-lcd-1_47 -t upload
+
+pio run -e esp32-s3-touch-epaper-1_54-v2
+pio run -e esp32-s3-touch-epaper-1_54-v2 -t upload
 ```
 
 If the board doesn't enter download mode automatically, hold BOOT, plug in
 USB, release BOOT (see Waveshare's FAQ).
 
+### Bluetooth and battery
+
+Both features are compile-time options in `platformio.ini`. The e-paper
+environment enables them by default; the LCD environment disables them by
+default. Add `-D ENABLE_BLUETOOTH=1` and/or `-D ENABLE_BATTERY=1` to an
+environment's `build_flags` to enable them, or set the corresponding existing
+flag to `0` to disable it. Rebuild and flash after changing a flag.
+
+After unlocking and time synchronization, pair **2FA Gadget** from the host's
+Bluetooth settings and enter the six-digit passkey shown on the gadget.
+Pairing requires LE Secure Connections with authenticated bonding; hosts that
+cannot support it will not pair. `BT+` indicates an authenticated connection
+with keyboard notifications enabled; `BT?` means connected but the host has
+not enabled keyboard notifications, and `BT-` means no authenticated connection.
+Keyboard notification settings are retained per paired host for reconnects.
+If an existing Windows pairing shows `BT?`, delete the pairing on both the
+gadget and Windows and pair again so Windows enables keyboard notifications.
+Focus a text field when testing; `BT+` alone cannot guarantee that the host
+application received keystrokes. The gadget prefers Bluetooth
+when connected; otherwise it uses USB if a USB host is connected. If the
+selected connection fails while sending, it stops rather than switching hosts.
+The host keyboard layout must match the gadget's US keyboard mapping.
+Focus a text field on the host, then short-tap an entry to type its current
+OTP (on either display). Long-pressing only opens the preview; it does not type.
+
+After unlocking, double-press BOOT within 700 ms to open the Bluetooth menu
+(double-press again to close it). **Pair new device** enables Bluetooth,
+disconnects the current host, and blocks that host for 60 seconds so another
+host can pair. Bluetooth private addresses can change, so the former host may
+need to have Bluetooth temporarily disabled if it reconnects. **Turn Bluetooth
+off/on** disconnects Bluetooth and disables/enables advertising and keyboard
+input; when off, OTP typing uses USB if a USB host is connected. The choice
+persists across restarts. The Bluetooth stack remains initialized when off,
+so this is not a radio-power-saving switch. The menu is available on either
+board when Bluetooth is compiled in; the startup BOOT portal is unchanged.
+
+Both displays use larger status text: battery, Wi-Fi and time at the top,
+Bluetooth status and the connected host's name at the bottom. The e-paper
+clock shows hours/minutes to fit its narrower screen. Host-name discovery
+attempts to read the host's standard GAP Device Name asynchronously after
+authentication. Hosts that do not expose it (which can include macOS) show
+`Unknown`; this does not prevent keyboard output. Long names are truncated.
+Page navigation occupies the first row of the lower status bar.
+Buttons have white backgrounds, black borders and larger dark labels;
+a successful tap briefly inverts the button. Long labels wrap and truncate
+to fit rather than overlap neighbouring buttons.
+Startup/synchronization messages and the passcode heading also use larger
+text. Status messages wrap on narrow screens; the LCD passcode heading
+uses two lines to stay clear of the keypad.
+
+The screensaver clock updates once per minute and chooses a new random
+on-screen position on both boards, including while locked.
+
+The configuration page lists bonded Bluetooth devices by address and cached
+host name (`Unknown` if no name has been discovered). **Set default** records
+a preferred-device marker; it does not block other paired hosts or force a
+host to connect. **Clear default** removes the marker. **Delete** removes the
+actual Bluetooth bond, its cached name, and its default marker if selected.
+These actions save immediately, independently of Save settings.
+After deletion, also forget **2FA Gadget** on the host before pairing again.
+Pair new hosts in normal gadget mode; the portal initializes Bluetooth only
+to manage existing bonds, without advertising or accepting new pairings.
+Pairings, cached names and the preferred-device marker survive firmware
+updates, but are not included in configuration JSON backups.
+
+`B:--` means a battery sample is unavailable. Otherwise `B:nn%` is a rough
+voltage-based estimate, not a fuel gauge; load, charging and cell chemistry
+affect its accuracy. A battery disconnected while USB power is present may not
+be detectable. The LCD uses its onboard GPIO12 divider, and the e-paper V2
+uses GPIO4; samples are taken with Wi-Fi off. If a valid sample is available
+when Bluetooth starts, the estimate is also reported to the host.
+The e-paper V2 charging-status signal is wired to the onboard charger LED,
+not an ESP32 input, so the battery display cannot reliably indicate charging.
+
+On the e-paper board:
+- The green onboard LED stays on while the gadget is running and turns off
+  during shutdown. It uses GPIO3, which is also exposed on the header.
+- Hold PWR for 1.5 seconds to turn it on, then release. Short wake presses
+  return to the off state.
+- While on, hold PWR for 1.5 seconds to shut down. The screen receives a full
+  white refresh and the panel hibernates before battery power is cut.
+  Release PWR to complete shutdown. If USB supplies power, the MCU stays in
+  deep sleep instead of resuming; a long PWR press wakes it.
+- Short-press PWR to lock immediately and show the screensaver. Touch wakes
+  the passcode screen, not the OTP list. Configure a lock PIN in the portal
+  first; otherwise the gadget displays `Configure lock PIN`.
+- The onboard RTC is supplied by the battery while the main power is off.
+  The first successful NTP sync initializes it; a stopped oscillator, invalid
+  date, or lost power causes a fresh Wi-Fi sync. RTC time can drift: because
+  valid retained time skips automatic NTP resync, TOTP codes may eventually
+  stop matching. Removing all power resets the clock and forces a resync.
+
+This PWR behavior is independent of optional battery monitoring. The LCD
+board has no equivalent power-latch/PWR hardware and retains its existing
+behavior.
+The e-paper UI refreshes less frequently, with periodic full refreshes to limit
+ghosting. It stays awake while running; no battery-life estimate is implied.
+E-paper retains its last image without power: a displayed OTP or static PIN
+may remain visible after unexpected power loss, and ghosting can persist.
+
 ## Notes / things to double-check on real hardware
 
+- Confirm the e-paper RTC retention, touch orientation, refresh, battery reading, power
+  button and Bluetooth pairing on the actual V2 board before relying on it.
+- If the e-paper keypad does not respond, restart after flashing the updated
+  firmware. `Touch init failed (I2C 0x38)` means the FT6336 did not respond
+  after its reset sequence. Connect that board over USB and run
+  `pio device monitor -e esp32-s3-touch-epaper-1_54-v2` to check `[Touch]`
+  diagnostics (enable serial debug in the configuration portal if disabled).
+  Hold BOOT during startup to access the portal even if touch initialization
+  fails.
+  I2C read failures are reported separately from a normal finger release.
+- Verify the battery connector polarity against the board documentation before
+  connecting a cell; matching connector shapes alone do not guarantee polarity.
 - `include/config.h` centralizes all pin numbers, Wi-Fi/NTP timing, and touch
   calibration flags (`TOUCH_SWAP_XY`, `TOUCH_INVERT_X/Y`) — adjust these if
   taps don't land where expected.

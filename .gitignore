@@ -20,3 +20,6 @@ include/config_portal.h
 # Touch Library
 esp_lcd_touch_axs5106l.cpp
 esp_lcd_touch_axs5106l.h
+
+# Testing
+test
